@@ -289,7 +289,7 @@ class NetClinicalBenefitAnalyzer:
                 neutral_threshold = thresholds[zero_crossing_idx[0]]
             else:
                 neutral_threshold = None
-        except:
+        except (FloatingPointError, TypeError, ValueError):
             neutral_threshold = None
         
         return {
@@ -458,50 +458,27 @@ class MultivariateNetworkMetaAnalysis:
             correlation_matrix=correlation_matrix,
             multivariate_sucra=multivariate_sucra,
             joint_ranking=joint_ranking,
-            benefit_risk_balance=None  # Could be implemented if needed
+            benefit_risk_balance=None
         )
     
     def _extract_relative_effects(self, trace, treatments, outcome):
         """Extract relative treatment effects for one outcome."""
-        # Implementation would extract from trace
-        # This is a placeholder - full implementation would be more complex
-        n_treatments = len(treatments)
-        effects_matrix = np.random.normal(0, 1, (n_treatments, n_treatments))
-        np.fill_diagonal(effects_matrix, 0)
-        
-        return pd.DataFrame(effects_matrix, 
-                          index=treatments, 
-                          columns=treatments)
+        raise NotImplementedError(
+            "Multivariate NMA relative-effect extraction requires model-specific posterior fields that are unavailable. "
+            "Refusing to return simulated treatment effects."
+        )
     
     def _calculate_multivariate_sucra(self, trace, treatments, outcomes, correlation_matrix):
         """Calculate SUCRA accounting for multiple outcomes."""
-        n_treatments = len(treatments)
-        n_outcomes = len(outcomes)
-        
-        # Placeholder implementation
-        sucra_data = []
-        for treatment in treatments:
-            for outcome in outcomes:
-                sucra_data.append({
-                    'treatment': treatment,
-                    'outcome': outcome,
-                    'sucra': np.random.uniform(0, 1)
-                })
-        
-        return pd.DataFrame(sucra_data)
+        raise NotImplementedError(
+            "Multivariate SUCRA requires source-backed relative effects. Refusing to return simulated rankings."
+        )
     
     def _calculate_joint_ranking(self, relative_effects, treatments, outcomes):
         """Calculate joint ranking across all outcomes."""
-        # Placeholder implementation
-        ranking_data = []
-        for i, treatment in enumerate(treatments):
-            ranking_data.append({
-                'treatment': treatment,
-                'joint_rank': i + 1,
-                'rank_probability': np.random.dirichlet(np.ones(len(treatments)))
-            })
-        
-        return pd.DataFrame(ranking_data)
+        raise NotImplementedError(
+            "Joint ranking requires source-backed relative effects. Refusing to return simulated rank probabilities."
+        )
 
 # =============================================================================
 # MULTIVERSE ANALYSIS
@@ -733,11 +710,14 @@ class ComponentNetworkMetaAnalysis:
                      study_var: str = "study",
                      effect_var: str = "effect",
                      se_var: str = "se",
-                     include_interactions: bool = False) -> ComponentNetworkResult:
+                     include_interactions: bool = False,
+                     component_map: Optional[Dict[Any, Sequence[str]]] = None) -> ComponentNetworkResult:
         """Perform Component Network Meta-Analysis."""
         
-        # Create component design matrix
-        design_matrix = self._create_component_design_matrix(data, components, treatment_var)
+        # Create component design matrix from an explicit treatment-to-component map.
+        design_matrix = self._create_component_design_matrix(
+            data, components, treatment_var, component_map
+        )
         
         # Prepare data
         y = data[effect_var].values
@@ -814,29 +794,43 @@ class ComponentNetworkMetaAnalysis:
         except np.linalg.LinAlgError as e:
             raise ValueError(f"Component NMA failed due to singular matrix: {e}")
     
-    def _create_component_design_matrix(self, data: pd.DataFrame, components: List[str], 
-                                       treatment_var: str) -> pd.DataFrame:
-        """Create component design matrix indicating which components are in each treatment."""
-        
+    def _create_component_design_matrix(self, data: pd.DataFrame, components: List[str],
+                                       treatment_var: str,
+                                       component_map: Optional[Dict[Any, Sequence[str]]] = None) -> pd.DataFrame:
+        """Create component design matrix from an explicit treatment-component map."""
+
+        if component_map is None:
+            raise ValueError(
+                "component_map is required for component NMA; refusing to infer "
+                "treatment components from treatment order."
+            )
+
         treatments = data[treatment_var].unique()
+        component_set = set(components)
         design_matrix = pd.DataFrame(index=data.index)
-        
-        # Add treatment column
+
         design_matrix[treatment_var] = data[treatment_var]
-        
-        # Initialize component columns
         for component in components:
             design_matrix[component] = 0
-        
-        # This is a simplified version - in practice, you'd need a mapping
-        # of treatments to components. For demonstration:
-        for i, treatment in enumerate(treatments):
+
+        for treatment in treatments:
+            assigned_components = component_map.get(treatment)
+            if assigned_components is None:
+                assigned_components = component_map.get(str(treatment))
+            if assigned_components is None:
+                raise ValueError(f"component_map is missing treatment {treatment!r}")
+
+            unknown_components = set(assigned_components) - component_set
+            if unknown_components:
+                unknown = ", ".join(sorted(map(str, unknown_components)))
+                raise ValueError(
+                    f"component_map for treatment {treatment!r} includes unknown components: {unknown}"
+                )
+
             mask = data[treatment_var] == treatment
-            # Simplified assignment - in practice this would be based on domain knowledge
-            for j, component in enumerate(components):
-                if j <= i % len(components):  # Dummy assignment
-                    design_matrix.loc[mask, component] = 1
-        
+            for component in assigned_components:
+                design_matrix.loc[mask, component] = 1
+
         return design_matrix
     
     def _calculate_additive_effects(self, design_matrix: pd.DataFrame, 
@@ -1271,15 +1265,7 @@ class AdvancedVisualization:
                 name='SUCRA Values'
             ))
         else:
-            # Dummy data if columns not found
-            sucra_values = np.random.random(len(treatments))
-            fig.add_trace(go.Bar(
-                x=treatments,
-                y=sucra_values,
-                text=[f"{s:.1%}" for s in sucra_values],
-                textposition='auto',
-                name='SUCRA Values'
-            ))
+            return "SUCRA data must include 'treatment' and 'sucra' columns; no simulated values returned"
         
         fig.update_layout(
             title="SUCRA Plot - Treatment Rankings",
@@ -1299,13 +1285,21 @@ class AdvancedVisualization:
         
         fig = go.Figure()
         
-        # Generate dummy ranking probabilities if not provided
+        required = {'treatment', 'rank', 'probability'}
+        if not required.issubset(ranking_data.columns):
+            return "Rankogram data must include treatment, rank, and probability columns; no simulated probabilities returned"
+
         n_treatments = len(treatments)
         colors = px.colors.qualitative.Set1[:n_treatments]
         
         for i, treatment in enumerate(treatments):
-            # Dummy probabilities - in practice these would come from NMA
-            probs = np.random.dirichlet(np.ones(n_treatments))
+            probs = (
+                ranking_data.loc[ranking_data['treatment'] == treatment]
+                .sort_values('rank')['probability']
+                .to_numpy(dtype=float)
+            )
+            if len(probs) != n_treatments:
+                return f"Rankogram data for {treatment} does not contain one probability per rank"
             
             fig.add_trace(go.Scatter(
                 x=list(range(1, n_treatments + 1)),
